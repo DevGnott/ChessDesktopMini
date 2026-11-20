@@ -4,6 +4,7 @@ const { ipcRenderer } = require('electron');
 
 const TOOLBAR_ID = 'chess-desktop-mini-toolbar';
 const CLOCKS_ID = 'chess-desktop-mini-clocks';
+const MOVE_LINES_ID = 'chess-desktop-mini-move-lines';
 const STYLE_ID = 'chess-desktop-mini-style';
 const BOARD_MARKER = 'data-chess-desktop-mini-board';
 const BOARD_ONLY_CLASS = 'chess-desktop-mini-board-only';
@@ -686,6 +687,164 @@ function findBoard() {
   return null;
 }
 
+// --- Move lines: hover a piece + L toggles lines to all squares it can reach ---
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const KNIGHT_STEPS = [[1, 2], [2, 1], [2, -1], [1, -2], [-1, -2], [-2, -1], [-2, 1], [-1, 2]];
+const KING_STEPS = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+const ROOK_RAYS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const BISHOP_RAYS = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+const RAYS = { r: ROOK_RAYS, b: BISHOP_RAYS, q: [...ROOK_RAYS, ...BISHOP_RAYS] };
+
+let trackedPieces = [];
+let trackedPath = location.pathname;
+let trackedCount = 0;
+let pointer = null;
+let moveLinesMarkup = '';
+
+const squareKey = ([file, rank]) => `${file}${rank}`;
+
+function readPieces(board) {
+  const pieces = new Map();
+  for (const el of board.querySelectorAll('.piece')) {
+    let code = null;
+    let square = null;
+    for (const name of el.classList) {
+      if (/^[wb][pnbrqk]$/.test(name)) code = name;
+      const match = name.match(/^square-([1-8])([1-8])$/);
+      if (match) square = [Number(match[1]), Number(match[2])];
+    }
+    if (code && square) pieces.set(squareKey(square), { el, code, square });
+  }
+  return pieces;
+}
+
+// ponytail: pseudo-legal only (ignores pins, check, castling, en passant).
+function moveTargets(code, [file, rank], pieces) {
+  const side = code[0];
+  const kind = code[1];
+  const at = (f, r) => pieces.get(squareKey([f, r]));
+  const onBoard = (f, r) => f >= 1 && f <= 8 && r >= 1 && r <= 8;
+  const enterable = (f, r) => onBoard(f, r) && at(f, r)?.code[0] !== side;
+  const targets = [];
+
+  if (kind === 'p') {
+    const dir = side === 'w' ? 1 : -1;
+    if (onBoard(file, rank + dir) && !at(file, rank + dir)) {
+      targets.push([file, rank + dir]);
+      if (rank === (side === 'w' ? 2 : 7) && !at(file, rank + 2 * dir)) targets.push([file, rank + 2 * dir]);
+    }
+    for (const df of [-1, 1]) {
+      const victim = at(file + df, rank + dir);
+      if (victim && victim.code[0] !== side) targets.push([file + df, rank + dir]);
+    }
+  } else if (kind === 'n' || kind === 'k') {
+    for (const [df, dr] of kind === 'n' ? KNIGHT_STEPS : KING_STEPS) {
+      if (enterable(file + df, rank + dr)) targets.push([file + df, rank + dr]);
+    }
+  } else {
+    for (const [df, dr] of RAYS[kind]) {
+      let f = file;
+      let r = rank;
+      let last = null;
+      while (enterable(f + df, r + dr)) {
+        f += df;
+        r += dr;
+        last = [f, r];
+        if (at(f, r)) break;
+      }
+      if (last) targets.push(last); // one stroke per ray, to its farthest square
+    }
+  }
+  return targets;
+}
+
+function squareFromPointer(board, x, y) {
+  const rect = board.getBoundingClientRect();
+  const col = Math.floor(((x - rect.left) / rect.width) * 8);
+  const row = Math.floor(((y - rect.top) / rect.height) * 8);
+  if (col < 0 || col > 7 || row < 0 || row > 7) return null;
+  return board.classList.contains('flipped') ? [8 - col, row + 1] : [col + 1, 8 - row];
+}
+
+function resetTrackingOnNewGame() {
+  if (location.pathname === trackedPath) return;
+  trackedPath = location.pathname;
+  trackedPieces = [];
+}
+
+function toggleTrackedPiece() {
+  resetTrackingOnNewGame();
+  if (!currentBoard || !pointer) return false;
+  const square = squareFromPointer(currentBoard, pointer.x, pointer.y);
+  const piece = square && readPieces(currentBoard).get(squareKey(square));
+  if (!piece) return false;
+
+  const index = trackedPieces.findIndex((tracked) => tracked.el === piece.el);
+  if (index >= 0) {
+    trackedPieces.splice(index, 1);
+  } else {
+    const hue = Math.round((trackedCount++ * 137.5) % 360); // golden angle: distinct colours, any count
+    trackedPieces.push({ ...piece, color: `hsl(${hue} 90% 55%)` });
+  }
+  renderMoveLines();
+  return true;
+}
+
+function renderMoveLines() {
+  resetTrackingOnNewGame();
+  const board = currentBoard;
+  let svg = document.getElementById(MOVE_LINES_ID);
+  if (!board || !trackedPieces.length) {
+    svg?.remove();
+    moveLinesMarkup = '';
+    return;
+  }
+
+  const pieces = readPieces(board);
+  const byElement = new Map([...pieces.values()].map((piece) => [piece.el, piece]));
+  trackedPieces = trackedPieces.filter((tracked) => {
+    // Same element moved, or the board re-rendered and the piece is still on its last square.
+    const lastSeen = pieces.get(squareKey(tracked.square));
+    const piece = byElement.get(tracked.el) || (lastSeen?.code === tracked.code ? lastSeen : null);
+    if (!piece) return false; // captured
+    Object.assign(tracked, piece);
+    return true;
+  });
+
+  const flipped = board.classList.contains('flipped');
+  const center = ([f, r]) => (flipped ? [8.5 - f, r - 0.5] : [f - 0.5, 8.5 - r]);
+  const lines = [];
+  for (const tracked of trackedPieces) {
+    const [x1, y1] = center(tracked.square);
+    for (const target of moveTargets(tracked.code, tracked.square, pieces)) {
+      const [x2, y2] = center(target);
+      lines.push({ x1, y1, x2, y2, stroke: tracked.color });
+    }
+  }
+
+  const markup = JSON.stringify(lines);
+  if (!svg || svg.parentNode !== board) {
+    svg?.remove();
+    svg = document.createElementNS(SVG_NS, 'svg');
+    svg.id = MOVE_LINES_ID;
+    svg.setAttribute('viewBox', '0 0 8 8');
+    svg.setAttribute('style', 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;overflow:visible');
+    board.appendChild(svg);
+    moveLinesMarkup = '';
+  }
+  // Only touch the DOM when something changed, otherwise the MutationObserver would loop.
+  if (markup === moveLinesMarkup) return;
+  moveLinesMarkup = markup;
+  svg.replaceChildren(...lines.map((attrs) => {
+    const line = document.createElementNS(SVG_NS, 'line');
+    for (const [name, value] of Object.entries(attrs)) line.setAttribute(name, value);
+    line.setAttribute('stroke-width', '0.09');
+    line.setAttribute('stroke-linecap', 'round');
+    line.setAttribute('opacity', '0.85');
+    return line;
+  }));
+}
+
 function injectClockOverlay() {
   if (!document.body || document.getElementById(CLOCKS_ID)) return;
 
@@ -828,6 +987,7 @@ function applyBoardMode() {
     requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
   }
   boardOnlyActive = active;
+  renderMoveLines();
 }
 
 function queueRefresh() {
@@ -863,6 +1023,9 @@ function start() {
   });
 
   window.addEventListener('popstate', queueRefresh);
+  document.addEventListener('mousemove', (event) => {
+    pointer = { x: event.clientX, y: event.clientY };
+  }, { capture: true, passive: true });
   document.addEventListener('keydown', (event) => {
     if (capturingShortcut) {
       event.preventDefault();
@@ -910,6 +1073,16 @@ function start() {
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!event.repeat) performShortcutAction(shortcutAction);
+      return;
+    }
+
+    const typing = event.target instanceof Element &&
+      (event.target.isContentEditable || event.target.closest('input, textarea, select'));
+    if (event.code === 'KeyL' && !event.ctrlKey && !event.altKey && !event.metaKey && !typing) {
+      if (event.repeat || toggleTrackedPiece()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
       return;
     }
 
