@@ -1,8 +1,10 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, session } = require('electron');
+const { app, BrowserWindow, ipcMain, net, protocol, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const trainerStore = require('./trainer-store');
 
 const START_URL = 'https://www.chess.com/play/online';
 const MIN_SIZE = 300;
@@ -14,7 +16,30 @@ const DEFAULT_SHORTCUTS = Object.freeze({
   resign: 'Control+Alt+KeyQ'
 });
 
+const TRAINER_PARTITION = 'persist:chess-mini-trainer';
+const AUTO_IMPORT_DELAY_MS = 8000;
+const VENDOR_PACKAGES = new Set(['stockfish', 'chess.js', 'cm-chessboard']);
+const MIME_TYPES = Object.freeze({
+  '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.wasm': 'application/wasm',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.html': 'text/html',
+  '.json': 'application/json'
+});
+
+// Lets tests run against a throwaway profile.
+if (process.env.CHESS_MINI_USER_DATA) app.setPath('userData', path.resolve(process.env.CHESS_MINI_USER_DATA));
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'chessmini', privileges: { standard: true, secure: true, supportFetchAPI: true } }
+]);
+
 let mainWindow = null;
+let trainerWindow = null;
+let liveGameActive = false;
+let autoImportTimer = null;
 let saveBoundsTimer = null;
 let dragState = null;
 
@@ -265,6 +290,13 @@ function createWindow() {
   });
   mainWindow.on('closed', () => {
     mainWindow = null;
+    setLiveState(false);
+    // The Trainer is only reachable from the main window; close it too so the app can quit.
+    if (trainerWindow && !trainerWindow.isDestroyed()) trainerWindow.close();
+  });
+  // A full page load drops the preload's state; its startup report re-establishes the truth.
+  mainWindow.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) setLiveState(false);
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -326,6 +358,9 @@ function registerIpc() {
         win.webContents.send('chess-mini:pin-state', next);
         break;
       }
+      case 'open-trainer':
+        openTrainer();
+        break;
       default:
         break;
     }
@@ -376,12 +411,281 @@ function registerIpc() {
   });
 }
 
+// ---- Trainer ----
+
+function resolveTrainerFile(pathname) {
+  let rel;
+  try {
+    rel = decodeURIComponent(pathname).replace(/^\/+/, '');
+  } catch {
+    return null;
+  }
+
+  let root = path.join(__dirname, 'analyzer');
+  if (rel.startsWith('vendor/')) {
+    const [, pkg, ...rest] = rel.split('/');
+    if (!VENDOR_PACKAGES.has(pkg)) return null;
+    root = path.join(__dirname, '..', 'node_modules', pkg);
+    rel = rest.join('/');
+  }
+
+  const file = path.resolve(root, rel || 'index.html');
+  return file.startsWith(path.resolve(root) + path.sep) ? file : null;
+}
+
+async function handleTrainerRequest(request) {
+  const url = new URL(request.url);
+  const file = url.hostname === 'app' ? resolveTrainerFile(url.pathname) : null;
+  if (!file) return new Response('Not found', { status: 404 });
+
+  try {
+    const response = await net.fetch(pathToFileURL(file).toString());
+    if (!response.ok) return new Response('Not found', { status: 404 });
+    const headers = new Headers(response.headers);
+    const type = MIME_TYPES[path.extname(file).toLowerCase()];
+    if (type) headers.set('Content-Type', type);
+    return new Response(response.body, { status: 200, headers });
+  } catch {
+    return new Response('Not found', { status: 404 });
+  }
+}
+
+function sendToTrainer(channel, payload) {
+  if (trainerWindow && !trainerWindow.isDestroyed()) trainerWindow.webContents.send(channel, payload);
+}
+
+function openTrainer() {
+  if (trainerWindow && !trainerWindow.isDestroyed()) {
+    if (trainerWindow.isMinimized()) trainerWindow.restore();
+    trainerWindow.focus();
+    return;
+  }
+
+  trainerWindow = new BrowserWindow({
+    width: 1240,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    autoHideMenuBar: true,
+    backgroundColor: '#1f1e1c',
+    title: 'Chess Desktop Mini – Trainer',
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'trainer-preload.js'),
+      partition: TRAINER_PARTITION,
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true
+    }
+  });
+  const win = trainerWindow;
+
+  win.setMenuBarVisibility(false);
+  win.once('ready-to-show', () => win.show());
+  win.on('closed', () => {
+    trainerWindow = null;
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!url.startsWith('chessmini://app/')) event.preventDefault();
+  });
+  win.loadURL('chessmini://app/index.html');
+}
+
+function isTrainerSender(event) {
+  return Boolean(trainerWindow && !trainerWindow.isDestroyed() &&
+    event.sender === trainerWindow.webContents);
+}
+
+function trainerHandle(channel, handler) {
+  ipcMain.handle(channel, (event, ...args) => {
+    if (!isTrainerSender(event)) throw new Error('Not allowed');
+    return handler(event, ...args);
+  });
+}
+
+async function runImport() {
+  return trainerStore.importGames((progress) => sendToTrainer('trainer:import-progress', progress));
+}
+
+function scheduleAutoImport() {
+  clearTimeout(autoImportTimer);
+  autoImportTimer = setTimeout(async () => {
+    const settings = trainerStore.getSettings();
+    if (!settings.autoImport || !settings.username) return;
+    try {
+      await runImport();
+    } catch (error) {
+      console.warn('Auto-import failed:', error.message);
+    }
+    sendToTrainer('trainer:games-updated');
+  }, AUTO_IMPORT_DELAY_MS);
+}
+
+function setLiveState(live) {
+  if (live === liveGameActive) return;
+  const ended = liveGameActive && !live;
+  liveGameActive = live;
+  sendToTrainer('trainer:live-state', live);
+  if (live) clearTimeout(autoImportTimer);
+  else if (ended) scheduleAutoImport();
+}
+
+function registerTrainerIpc() {
+  ipcMain.on('chess-mini:live-state', (event, live) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (win && win === mainWindow) setLiveState(live === true);
+  });
+
+  trainerHandle('trainer:get-settings', () => trainerStore.getSettings());
+  trainerHandle('trainer:save-settings', (_event, partial) => trainerStore.saveSettings(partial));
+  trainerHandle('trainer:list-games', () => trainerStore.listGames());
+  trainerHandle('trainer:import-games', () => runImport());
+  trainerHandle('trainer:get-analysis', (_event, id) => trainerStore.getAnalysis(id));
+  trainerHandle('trainer:save-analysis', (_event, id, summary, detail) =>
+    trainerStore.saveAnalysis(id, summary, detail));
+  trainerHandle('trainer:get-puzzles', () => trainerStore.getPuzzles());
+  trainerHandle('trainer:merge-puzzles', (_event, fresh) => trainerStore.mergePuzzles(fresh));
+  trainerHandle('trainer:update-puzzle', (_event, puzzle) => trainerStore.updatePuzzle(puzzle));
+  trainerHandle('trainer:get-live-state', () => liveGameActive);
+  trainerHandle('trainer:open-game-url', async (_event, url) => {
+    if (typeof url !== 'string' || !/^https:\/\/www\.chess\.com\//.test(url)) return false;
+    try {
+      await shell.openExternal(url);
+      return true;
+    } catch (error) {
+      console.warn('Could not open URL:', error.message);
+      return false;
+    }
+  });
+  trainerHandle('trainer:reset-data', () => trainerStore.resetData());
+}
+
+async function runTrainerSelfTest(win) {
+  if (process.env.CHESS_MINI_TRAINER_SELFTEST !== '1') return;
+
+  const messages = [];
+  win.webContents.on('console-message', (event) => {
+    const level = event.level ?? '';
+    if (level === 'error' || level === 'warning' || level === 3 || level === 2) {
+      messages.push(`${level}: ${event.message}`);
+    }
+  });
+
+  try {
+    await new Promise((resolve, reject) => {
+      win.webContents.once('did-finish-load', resolve);
+      win.webContents.once('did-fail-load', (_e, code, desc) => reject(new Error(desc)));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const result = await win.webContents.executeJavaScript(`(async () => {
+      const { getEngine } = await import('chessmini://app/engine.js');
+      const engine = getEngine();
+      await engine.init();
+      const analysis = await engine.analyze(
+        'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', { depth: 10, multiPv: 2 });
+      engine.terminate();
+      const { createBoard } = await import('chessmini://app/board.js');
+      const host = document.createElement('div');
+      host.style.width = '320px';
+      document.body.append(host);
+      createBoard(host, { orientation: 'white' }).destroy();
+      return {
+        ...analysis,
+        navItems: document.querySelectorAll('.nav-item').length,
+        view: document.getElementById('view').textContent.slice(0, 60)
+      };
+    })()`);
+    console.log(`CHESS_MINI_TRAINER_SELFTEST ${JSON.stringify({ result, messages, passed: Boolean(result?.bestmove) })}`);
+    app.exit(result?.bestmove ? 0 : 1);
+  } catch (error) {
+    console.log(`CHESS_MINI_TRAINER_SELFTEST ${JSON.stringify({ error: String(error), messages, passed: false })}`);
+    app.exit(1);
+  }
+}
+
+// Screenshot tour for visual checks: CHESS_MINI_TRAINER_SHOTS=<dir> (use with CHESS_MINI_USER_DATA).
+async function runTrainerShots(win, dir) {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const errors = [];
+  win.webContents.on('console-message', (event) => {
+    if (event.level === 'error' || event.level === 3) errors.push(event.message);
+  });
+  const shot = async (name) => {
+    await wait(700);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${name}.png`), (await win.webContents.capturePage()).toPNG());
+  };
+  const js = (code) => win.webContents.executeJavaScript(code);
+  const click = (selector, index = 0) => js(`document.querySelectorAll(${JSON.stringify(selector)})[${index}]?.click()`);
+  const key = (name) => js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(name)}, bubbles: true }))`);
+  try {
+    await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
+    await wait(1500);
+    // Optional custom tour: CHESS_MINI_TRAINER_SHOTS_STEPS=<file.json> with [{ size:[w,h] } | { js } | { wait } | { shot }].
+    const stepsFile = process.env.CHESS_MINI_TRAINER_SHOTS_STEPS;
+    const steps = stepsFile ? JSON.parse(fs.readFileSync(stepsFile, 'utf8')) : [];
+    for (const step of steps) {
+      if (step.size) win.setSize(step.size[0], step.size[1]);
+      if (step.js) await js(step.js);
+      if (step.wait) await wait(step.wait);
+      if (step.shot) await shot(step.shot);
+    }
+    for (const [w, h] of stepsFile ? [] : [[1240, 820], [960, 640]]) {
+      win.setSize(w, h);
+      await wait(400);
+      await shot(`list-${w}`);
+      await click('.gl-table tbody tr', 0);
+      await shot(`review-${w}`);
+      await key('ArrowDown');
+      await shot(`mistake-${w}`);
+      await js(`[...document.querySelectorAll('.rv-detail .btn-primary')].forEach((b) => b.click())`);
+      await key('ArrowRight');
+      await shot(`line-${w}`);
+      await key('Escape');
+      await click('.rv-right .row .btn', 0);
+      await wait(300);
+      await click('.gl-table tbody tr', 2);
+      await shot(`unanalyzed-${w}`);
+      await click('.rv-right .row .btn', 0);
+      await wait(300);
+    }
+    console.log(`CHESS_MINI_TRAINER_SHOTS ${JSON.stringify({ errors })}`);
+    app.exit(errors.length ? 1 : 0);
+  } catch (error) {
+    console.log(`CHESS_MINI_TRAINER_SHOTS ${JSON.stringify({ error: String(error), errors })}`);
+    app.exit(1);
+  }
+}
+
 app.whenReady().then(() => {
   const chessSession = session.fromPartition('persist:chess-desktop-mini');
   chessSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 
+  trainerStore.init(app.getPath('userData'), app.getVersion());
+  session.fromPartition(TRAINER_PARTITION).protocol.handle('chessmini', handleTrainerRequest);
+  session.fromPartition(TRAINER_PARTITION)
+    .setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+
   registerIpc();
-  createWindow();
+  registerTrainerIpc();
+  if (process.env.CHESS_MINI_TRAINER_SHOTS) {
+    openTrainer();
+    // Test hook: pretend a live game runs from N ms for M ms (CHESS_MINI_TRAINER_SIMULATE_LIVE=N,M).
+    const [from, length] = (process.env.CHESS_MINI_TRAINER_SIMULATE_LIVE || '').split(',').map(Number);
+    if (from >= 0 && length > 0) {
+      setTimeout(() => setLiveState(true), from);
+      setTimeout(() => setLiveState(false), from + length);
+    }
+    runTrainerShots(trainerWindow, process.env.CHESS_MINI_TRAINER_SHOTS).catch(() => app.exit(1));
+  } else if (process.env.CHESS_MINI_TRAINER_SELFTEST === '1') {
+    openTrainer();
+    runTrainerSelfTest(trainerWindow).catch(() => app.exit(1));
+  } else {
+    createWindow();
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

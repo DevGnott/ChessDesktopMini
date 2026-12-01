@@ -1,0 +1,66 @@
+/* Training view. Reuses the design tokens from ../style.css. */
+.view-inner:has(.tr-play) { max-width: none; }
+
+/* ---- home ---- */
+.tr-home { max-width: 860px; margin: 0 auto; }
+.tr-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tr-stat { margin: 0; padding: 14px 16px; text-align: center; }
+.tr-stat-value { font-size: 26px; font-weight: 800; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.tr-stat.is-due .tr-stat-value { color: var(--accent); }
+.tr-stat-label { color: var(--muted); font-size: 12.5px; }
+.tr-start { padding: 22px 24px; }
+.tr-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 20px; }
+.tr-chip {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--panel-2);
+  color: var(--text); font: inherit; font-weight: 600; cursor: pointer;
+}
+.tr-chip:hover { border-color: #55514b; }
+.tr-chip[aria-pressed="true"] { border-color: var(--accent); background: rgba(129, 182, 76, .14); }
+.tr-chip-n { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.tr-chip[aria-pressed="true"] .tr-chip-n { color: var(--accent); }
+.tr-action { text-align: center; padding: 6px 0 10px; }
+.tr-big { min-height: 48px; padding: 0 32px; font-size: 16px; }
+.tr-how { margin: 14px 0 0; text-align: center; }
+
+/* ---- puzzle ---- */
+.tr-play {
+  --bd: max(280px, min(calc(100vh - 56px - 48px - 40px), calc(100vw - var(--sidebar-w) - 48px - 24px - 340px)));
+  display: flex; gap: 24px; justify-content: center; align-items: flex-start;
+}
+.tr-left { flex: none; width: var(--bd); }
+.tr-board { width: var(--bd); height: var(--bd); border-radius: 4px; overflow: hidden; }
+.tr-right { flex: 1 1 0; min-width: 300px; max-width: 460px; display: flex; flex-direction: column; gap: 10px; }
+.tr-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tr-progress-text { color: var(--muted); font-weight: 600; font-variant-numeric: tabular-nums; }
+.tr-bar { height: 5px; margin-top: -4px; }
+.tr-heading { font-size: 20px; margin: 6px 0 0; }
+.tr-context { margin: 0; }
+.tr-msg { min-height: 24px; font-weight: 600; color: var(--muted); }
+.tr-msg.bad { color: var(--blunder); }
+.tr-msg.good { color: var(--best); }
+.tr-hint { margin: 0; }
+.tr-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---- feedback ---- */
+.tr-feedback { margin: 0; padding: 16px 18px; animation: tr-in .18s ease-out; }
+@keyframes tr-in { from { opacity: 0; transform: translateY(6px); } }
+.tr-fb-head { display: flex; align-items: center; gap: 10px; font-size: 19px; font-weight: 800; margin-bottom: 4px; }
+.tr-fb-head.ok { color: var(--best); }
+.tr-fb-head.bad { color: var(--blunder); }
+.tr-fb-symbol { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: #1b1a18; font-size: 17px; }
+.tr-fb-head.ok .tr-fb-symbol { background: var(--best); }
+.tr-fb-head.bad .tr-fb-symbol { background: var(--blunder); }
+.tr-fb-best { font-weight: 700; margin-bottom: 8px; }
+.tr-fb-badges { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.tr-fb-badges .sym { margin-left: 0; }
+.tr-fb-text { font-size: 15px; }
+
+/* ---- summary ---- */
+.tr-summary { max-width: 620px; margin: 24px auto; padding: 26px 30px; }
+.tr-score { display: flex; align-items: baseline; gap: 14px; margin-bottom: 12px; }
+.tr-score-n { font-size: 44px; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
+.tr-cats { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
+.tr-cat-row { display: grid; grid-template-columns: 190px 1fr 48px; align-items: center; gap: 12px; }
+.tr-cat-row b { text-align: right; font-variant-numeric: tabular-nums; }
+.tr-summary .tr-buttons { margin-top: 18px; }

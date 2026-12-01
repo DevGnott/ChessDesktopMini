@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-NHjywvBQvC+65kTWiuGb9A+4x5ZZZdLu7elmx5G8Tso='; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chess Desktop Mini – Trainer</title>
+  <script type="importmap">
+    {
+      "imports": {
+        "chess.js": "chessmini://app/vendor/chess.js/dist/esm/chess.js",
+        "cm-chessboard/": "chessmini://app/vendor/cm-chessboard/"
+      }
+    }
+  </script>
+  <link rel="stylesheet" href="chessmini://app/vendor/cm-chessboard/assets/chessboard.css">
+  <link rel="stylesheet" href="chessmini://app/vendor/cm-chessboard/assets/extensions/markers/markers.css">
+  <link rel="stylesheet" href="chessmini://app/vendor/cm-chessboard/assets/extensions/arrows/arrows.css">
+  <link rel="stylesheet" href="chessmini://app/vendor/cm-chessboard/assets/extensions/promotion-dialog/promotion-dialog.css">
+  <link rel="stylesheet" href="chessmini://app/style.css">
+</head>
+<body>
+  <div id="app">
+    <nav id="sidebar" aria-label="Main navigation"></nav>
+    <div id="main">
+      <header id="topbar"></header>
+      <main id="view" tabindex="-1"></main>
+    </div>
+  </div>
+  <div id="lock" class="lock" role="alertdialog" aria-modal="true" aria-labelledby="lock-title" hidden>
+    <div class="lock-card">
+      <div class="lock-icon" aria-hidden="true">♞</div>
+      <h2 id="lock-title"></h2>
+      <p id="lock-text"></p>
+    </div>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
+  <script type="module" src="chessmini://app/app.js"></script>
+</body>
+</html>

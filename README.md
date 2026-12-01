@@ -29,6 +29,7 @@ persistent app profile.
 - **Frameless & resizable** — drag it anywhere, size it to taste, no browser chrome.
 - **Always-on-top** — keep the board floating over other windows.
 - **Real Chess.com** — it's the actual site, so your account, ratings and games are exactly as usual.
+- **Trainer** — analyzes your finished games with Stockfish, explains your mistakes in plain language and turns them into spaced-repetition puzzles.
 - **Custom keyboard shortcuts** — rematch, new game, offer draw, resign — all rebindable.
 - **Cross-platform** — Windows installer, Windows portable, and Linux AppImage.
 
@@ -70,6 +71,19 @@ Action shortcuts work while the mini window has focus. The defaults are:
 - Resign: `Ctrl+Alt+Q`
 
 Select `⚙`, click a shortcut, and press a new key combination to replace it. Changes are saved immediately. Any confirmation requested by Chess.com for draw or resign actions is preserved.
+
+## ♞ Trainer
+
+Open it with `♞` in the toolbar or `Ctrl+Shift+T`. Enter your Chess.com username once; finished games are imported from the public Chess.com API (automatically a few seconds after each game) and analyzed locally with Stockfish — nothing is uploaded.
+
+- **Games** — every game with accuracy, an evaluation graph and your key mistakes. Each mistake is explained ("your bishop on c4 was undefended…"), with the better move, its line and a habit to avoid it next time.
+- **Training** — puzzles built from your own mistakes. Wrong answers come back tomorrow, right ones after 3, 7, 14, 30 and 60 days.
+- **Progress** — rating chart with your goal and the pace you need, your biggest leaks by type, game phase and time trouble, and one concrete focus for the week.
+- **Openings** — results and typical first mistakes per opening, with problem openings flagged.
+
+**Fair play:** while a live game is in progress the Trainer locks itself and the engine stops. Only finished games are ever analyzed.
+
+The UI is available in English and German. Stockfish ([stockfish.js](https://github.com/nmrugg/stockfish.js), GPLv3) ships as a separate engine file.
 
 ## 📦 Build packages
 

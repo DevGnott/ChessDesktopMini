@@ -30,6 +30,8 @@ let boardOnlyActive = false;
 let shortcuts = { ...DEFAULT_SHORTCUTS };
 let capturingShortcut = null;
 let toastTimer = null;
+let liveGameActive = false;
+let liveStateSent = false;
 
 function isRealUserEvent(event) {
   return event.isTrusted;
@@ -522,12 +524,17 @@ function findGameControl(action) {
       '#board-controls-resign',
       '[data-cy*="resign" i]',
       '[aria-label*="Resign" i]'
+    ],
+    abort: [
+      '[data-cy*="abort" i]',
+      '[aria-label*="Abort" i]'
     ]
   };
   const labels = {
     rematch: /\b(rematch|revenge|play again)\b/i,
     draw: /\b(offer draw|draw offer)\b/i,
-    resign: /\b(resign|give up)\b/i
+    resign: /\b(resign|give up)\b/i,
+    abort: /\babort\b/i
   };
 
   for (const selector of selectors[action] || []) {
@@ -616,6 +623,9 @@ function injectToolbar() {
     applyBoardMode();
   });
 
+  const trainer = toolbarButton('♞', 'Trainer: analysis & training (Ctrl+Shift+T)');
+  trainer.addEventListener('click', (event) => sendAction('open-trainer', event));
+
   const grip = document.createElement('div');
   grip.className = 'chess-mini-grip';
   grip.textContent = '•••';
@@ -651,6 +661,7 @@ function injectToolbar() {
   toolbar.append(
     newGame,
     boardToggle,
+    trainer,
     grip,
     settingsButton,
     pin,
@@ -959,6 +970,22 @@ function looksLikeActiveGame() {
     Boolean(document.querySelector('[class*="clock"][class*="active"], [data-cy*="clock"]'));
 }
 
+function detectLiveGame() {
+  if (!/^\/(game|daily|play)\//.test(location.pathname)) return false;
+  if (findGameControl('resign') || findGameControl('abort') || findGameControl('draw')) return true;
+  // A running clock only counts while no rematch option shows (game over).
+  return !findGameControl('rematch') && findClocks().some((source) => clockState(source.clock, source.text).running);
+}
+
+function updateLiveState() {
+  const live = detectLiveGame();
+  // The first call always reports, so main learns the truth after every page load.
+  if (live === liveGameActive && liveStateSent) return;
+  liveStateSent = true;
+  liveGameActive = live;
+  ipcRenderer.send('chess-mini:live-state', live);
+}
+
 function applyBoardMode() {
   if (!document.body) return;
 
@@ -988,6 +1015,7 @@ function applyBoardMode() {
   }
   boardOnlyActive = active;
   renderMoveLines();
+  updateLiveState();
 }
 
 function queueRefresh() {
@@ -1083,6 +1111,13 @@ function start() {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
+      return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 't') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) ipcRenderer.send('chess-mini:window-action', 'open-trainer');
       return;
     }
 
