@@ -514,7 +514,11 @@ async function mountReview(container, ctx) {
   // ---- board size: drag the divider (saved), double-click resets to the automatic size
   const BOARD_KEY = 'trainer.boardSize';
   function maxBoard() {
-    const overhead = left.offsetHeight - boardRow.offsetHeight;
+    // Height of everything around the board (players, controls, gaps). Not left.offsetHeight: the
+    // column is stretched to full height, which made the limit shrink with the board.
+    const others = [...left.children].filter((child) => child !== boardRow);
+    const gap = parseFloat(getComputedStyle(left).rowGap) || 0;
+    const overhead = others.reduce((sum, child) => sum + child.offsetHeight, 0) + gap * others.length;
     return Math.max(260, Math.min(root.clientHeight - overhead, root.clientWidth - 26 - split.offsetWidth - 320));
   }
   function setBoard(px) {
