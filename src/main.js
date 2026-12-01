@@ -3,6 +3,8 @@
 const { app, BrowserWindow, ipcMain, net, protocol, session, shell } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const trainerStore = require('./trainer-store');
 const updater = require('./updater');
@@ -336,6 +338,47 @@ function createWindow() {
   mainWindow.loadURL(START_URL);
 }
 
+// ---- updates
+// Update self-test: CHESS_MINI_UPDATE_SELFTEST=1 pretends to be 0.0.0, installs the latest release over
+// the running AppImage and restarts — exercises the real restart path.
+const UPDATE_SELFTEST = process.env.CHESS_MINI_UPDATE_SELFTEST === '1';
+const userAgent = () => `ChessDesktopMini/${app.getVersion()} (+https://github.com/DevGnott/ChessDesktopMini)`;
+
+async function checkUpdate() {
+  availableUpdate = await updater.checkForUpdate(UPDATE_SELFTEST ? '0.0.0' : app.getVersion(), userAgent());
+  const { current, latest, newer } = availableUpdate;
+  // Only the AppImage can replace itself; everything else opens the release page.
+  return { current, latest, newer, canInstall: Boolean(newer && availableUpdate.asset && process.env.APPIMAGE) };
+}
+
+async function installUpdate(onProgress) {
+  if (!availableUpdate?.newer) return 'none';
+  if (liveGameActive) throw new Error('Finish your game first – the app restarts after the update.');
+  if (!process.env.APPIMAGE || !availableUpdate.asset) {
+    if (availableUpdate.pageUrl.startsWith('https://github.com/')) await shell.openExternal(availableUpdate.pageUrl);
+    return 'opened';
+  }
+  await updater.downloadAppImage(availableUpdate.asset, process.env.APPIMAGE, userAgent(), onProgress);
+  restartInto(process.env.APPIMAGE);
+  return 'restarting';
+}
+
+// app.relaunch() starts its helper from inside the running AppImage's mount, which disappears when we
+// quit ("Cannot mount AppImage"). A detached shell outside the mount waits until this process is gone
+// and then starts the new file with a clean environment.
+function restartInto(appImage) {
+  const env = { ...process.env };
+  for (const key of ['APPDIR', 'APPIMAGE', 'ARGV0', 'OWD', 'CHESS_MINI_UPDATE_SELFTEST']) delete env[key];
+  const script = 'while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec "$2"';
+  spawn('/bin/sh', ['-c', script, 'chess-mini-restart', String(process.pid), appImage], {
+    detached: true,
+    stdio: 'ignore',
+    env,
+    cwd: os.homedir()
+  }).unref();
+  app.exit(0);
+}
+
 function registerIpc() {
   ipcMain.on('chess-mini:window-action', (event, action) => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -402,30 +445,14 @@ function registerIpc() {
   });
 
   const fromMainWindow = (event) => mainWindow && BrowserWindow.fromWebContents(event.sender) === mainWindow;
-  const userAgent = () => `ChessDesktopMini/${app.getVersion()} (+https://github.com/DevGnott/ChessDesktopMini)`;
 
   ipcMain.handle('chess-mini:app-version', () => app.getVersion());
 
-  ipcMain.handle('chess-mini:check-update', async (event) => {
-    if (!fromMainWindow(event)) return null;
-    availableUpdate = await updater.checkForUpdate(app.getVersion(), userAgent());
-    const { current, latest, newer } = availableUpdate;
-    // Only the AppImage can replace itself; everything else opens the release page.
-    return { current, latest, newer, canInstall: Boolean(newer && availableUpdate.asset && process.env.APPIMAGE) };
-  });
+  ipcMain.handle('chess-mini:check-update', (event) => (fromMainWindow(event) ? checkUpdate() : null));
 
-  ipcMain.handle('chess-mini:install-update', async (event) => {
-    if (!fromMainWindow(event) || !availableUpdate?.newer) return 'none';
-    if (liveGameActive) throw new Error('Finish your game first – the app restarts after the update.');
-    if (!process.env.APPIMAGE || !availableUpdate.asset) {
-      if (availableUpdate.pageUrl.startsWith('https://github.com/')) await shell.openExternal(availableUpdate.pageUrl);
-      return 'opened';
-    }
-    await updater.downloadAppImage(availableUpdate.asset, process.env.APPIMAGE, userAgent(),
-      (progress) => event.sender.send('chess-mini:update-progress', progress));
-    app.relaunch({ execPath: process.env.APPIMAGE });
-    app.exit(0);
-    return 'restarting';
+  ipcMain.handle('chess-mini:install-update', (event) => {
+    if (!fromMainWindow(event)) return 'none';
+    return installUpdate((progress) => event.sender.send('chess-mini:update-progress', progress));
   });
 
   ipcMain.handle('chess-mini:get-shortcuts', (event) => {
@@ -691,6 +718,17 @@ async function runTrainerShots(win, dir) {
 }
 
 app.whenReady().then(() => {
+  if (UPDATE_SELFTEST) {
+    checkUpdate()
+      .then((info) => {
+        console.log(`CHESS_MINI_UPDATE_SELFTEST ${JSON.stringify(info)}`);
+        return info.canInstall ? installUpdate(() => {}) : app.exit(1);
+      })
+      .catch((error) => {
+        console.log(`CHESS_MINI_UPDATE_SELFTEST error ${error.message}`);
+        app.exit(1);
+      });
+  }
   const chessSession = session.fromPartition('persist:chess-desktop-mini');
   chessSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
 
