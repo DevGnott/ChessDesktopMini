@@ -1,6 +1,6 @@
 import { t, setLanguage } from './i18n.js';
 import { getEngine } from './engine.js';
-import { analysisQueue } from './analysis.js';
+import { analysisQueue, upgradeSummaries } from './analysis.js';
 
 const api = window.trainerApi;
 const TABS = [
@@ -308,6 +308,8 @@ async function boot() {
   });
 
   analysisQueue.init({ api, engine: ctx.engine });
+  // Older analyses get the current accuracy formula; refresh the view if anything changed.
+  upgradeSummaries(api).then((changed) => { if (changed && !live) renderView(); }).catch((error) => console.warn('Summary upgrade failed', error));
   analysisQueue.subscribe(showAnalysis);
   api.onImportProgress(showProgress);
   api.onGamesUpdated(() => {

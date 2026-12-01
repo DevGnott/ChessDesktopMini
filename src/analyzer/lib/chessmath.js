@@ -17,6 +17,36 @@ export function moveAccuracy(drop) {
   return Math.max(0, Math.min(100, a));
 }
 
+const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+const stdDev = (xs) => {
+  const m = mean(xs);
+  return Math.sqrt(mean(xs.map((x) => (x - m) ** 2)));
+};
+
+// Game accuracy the way Lichess computes it: the mean of (a) per-move accuracy weighted by how
+// volatile the position was around that move and (b) the harmonic mean, which lets single big
+// mistakes count. plies: { color, winBefore, winAfter } with win% from the mover's point of view.
+// ponytail: harmonic mean floors moves at 10% so one 0% move can't zero the whole game.
+export function gameAccuracy(plies, color) {
+  if (!plies.length) return 0;
+  const white = (p, win) => (p.color === 'w' ? win : 100 - win);
+  const series = [white(plies[0], plies[0].winBefore), ...plies.map((p) => white(p, p.winAfter))];
+  const size = Math.max(2, Math.min(8, Math.floor(series.length / 10)));
+  const windows = [];
+  for (let i = 0; i < size - 2; i += 1) windows.push(series.slice(0, size));
+  for (let i = 0; i + size <= series.length; i += 1) windows.push(series.slice(i, i + size));
+  const own = [];
+  plies.forEach((p, i) => {
+    if (p.color !== color) return;
+    const weight = Math.max(0.5, Math.min(12, stdDev(windows[Math.min(i, windows.length - 1)])));
+    own.push({ accuracy: moveAccuracy(Math.max(0, p.winBefore - p.winAfter)), weight });
+  });
+  if (!own.length) return 0;
+  const weighted = own.reduce((s, m) => s + m.accuracy * m.weight, 0) / own.reduce((s, m) => s + m.weight, 0);
+  const harmonic = own.length / own.reduce((s, m) => s + 1 / Math.max(m.accuracy, 10), 0);
+  return Math.round(((weighted + harmonic) / 2) * 10) / 10;
+}
+
 export function severity(drop) {
   if (drop >= 30) return 'blunder';
   if (drop >= 20) return 'mistake';

@@ -195,3 +195,18 @@ test('describeMove and solutionsFrom', () => {
   assert.deepEqual(solutionsFrom(lines, 'w', 0.1), ['c4d5']);
   assert.deepEqual(solutionsFrom([], 'w'), []);
 });
+
+test('game accuracy (Lichess style) punishes single big mistakes harder than a plain average', async () => {
+  const { gameAccuracy, moveAccuracy } = await import('../src/analyzer/lib/chessmath.js');
+  const ply = (color, before, after) => ({ color, winBefore: before, winAfter: after });
+  // Alternating moves around equality; White plays perfectly, Black keeps it level.
+  const quiet = Array.from({ length: 30 }, (_, i) => ply(i % 2 ? 'b' : 'w', 50, 50));
+  assert.ok(gameAccuracy(quiet, 'w') > 99);
+  // Same game, but White blunders once from 50% to 10%.
+  const blunder = quiet.map((p, i) => (i === 14 ? ply('w', 50, 10) : i > 14 ? ply(p.color, p.color === 'w' ? 10 : 90, p.color === 'w' ? 10 : 90) : p));
+  const own = blunder.filter((p) => p.color === 'w');
+  const plain = own.reduce((s, p) => s + moveAccuracy(Math.max(0, p.winBefore - p.winAfter)), 0) / own.length;
+  const lichess = gameAccuracy(blunder, 'w');
+  assert.ok(lichess < plain - 5, `${lichess} vs ${plain}`);
+  assert.equal(gameAccuracy([], 'w'), 0);
+});

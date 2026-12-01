@@ -1,11 +1,28 @@
 // Game analysis pipeline (pure apart from the queue's use of window.trainerApi) + background queue.
 import { Chess } from 'chess.js';
 import {
-  winPercent, moveAccuracy, severity, phaseOf, parseClocks, baseSeconds, incrementSeconds,
+  winPercent, gameAccuracy, severity, phaseOf, parseClocks, baseSeconds, incrementSeconds,
   isTimeTrouble, scoreFromUci
 } from './lib/chessmath.js';
 import { classifyMistake, solutionsFrom } from './lib/classify.js';
 import { puzzlesFromAnalysis } from './puzzles.js';
+
+// 2: Lichess-style game accuracy (was a plain average of move accuracies).
+const SUMMARY_VERSION = 2;
+
+// Recomputes summaries of games analyzed with an older version from their stored plies (no engine
+// needed). Returns how many games changed.
+export async function upgradeSummaries(api) {
+  let changed = 0;
+  for (const game of await api.listGames()) {
+    if (!game.summary || game.summary.version >= SUMMARY_VERSION) continue;
+    const detail = await api.getAnalysis(game.id);
+    if (!detail?.plies?.length) continue;
+    const accuracy = gameAccuracy(detail.plies, game.color === 'black' ? 'b' : 'w');
+    if (await api.saveAnalysis(game.id, { ...game.summary, version: SUMMARY_VERSION, accuracy }, detail)) changed += 1;
+  }
+  return changed;
+}
 
 export const DEPTHS = { fast: 10, normal: 13, deep: 16 };
 const RECHECK_EXTRA_DEPTH = 3;
@@ -116,10 +133,9 @@ export async function analyzeGame(game, { engine, depth = 13, onProgress = () =>
 
   const mine = plies.filter((p) => p.color === me);
   const count = (s) => mine.filter((p) => p.mistake?.severity === s).length;
-  const accuracies = mine.map((p) => moveAccuracy(Math.max(0, p.winBefore - p.winAfter)));
   const summary = {
-    version: 1,
-    accuracy: accuracies.length ? Math.round((accuracies.reduce((a, b) => a + b, 0) / accuracies.length) * 10) / 10 : 0,
+    version: SUMMARY_VERSION,
+    accuracy: gameAccuracy(plies, me),
     blunders: count('blunder'),
     mistakes: count('mistake'),
     inaccuracies: count('inaccuracy'),
