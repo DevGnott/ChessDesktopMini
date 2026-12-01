@@ -419,3 +419,4 @@ tr[tabindex] { cursor: pointer; }
 .rv-pane .rv-moves { grid-template-columns: 30px minmax(0, 1fr) minmax(0, 1fr); overflow-x: hidden; }
 /* Narrow windows: drop the time column so the opening name stays readable next to the badges. */
 @media (max-width: 1150px) { .gl-table .col-time { display: none; } }
+.rv-acc { margin-left: 10px; padding: 1px 7px; border-radius: 6px; background: var(--panel-2); color: var(--text); font-size: 12.5px; font-weight: 700; font-variant-numeric: tabular-nums; }

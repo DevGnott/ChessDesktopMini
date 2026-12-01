@@ -1,7 +1,7 @@
 import { Chess } from 'chess.js';
 import { addStrings, formatSan, getLanguage, t } from '../i18n.js';
 import { createBoard } from '../board.js';
-import { materialBalance, winPercent } from '../lib/chessmath.js';
+import { gameAccuracy, materialBalance, winPercent } from '../lib/chessmath.js';
 import { explainMistake, categoryLabel, severityLabel, severitySymbol, explainPattern, patternLabel } from '../explain.js';
 import { detectPatterns } from '../lib/patterns.js';
 import { analysisQueue } from '../analysis.js';
@@ -734,15 +734,25 @@ async function mountReview(container, ctx) {
     update();
   }
 
+  // Both sides' accuracy, computed from the stored moves (same formula as the summary).
+  const accuracies = analyzed
+    ? { me: gameAccuracy(moves, me), opp: gameAccuracy(moves, me === 'w' ? 'b' : 'w') }
+    : { me: null, opp: null };
+
   function renderPlayers() {
     const mine = el('div', 'rv-player-inner');
     const them = el('div', 'rv-player-inner');
-    const fill = (node, name, rating, color) => {
+    const fill = (node, name, rating, color, accuracy) => {
       node.append(el('span', `dot ${color}`), el('b', '', name), el('span', 'gl-muted rating', rating ? `(${rating})` : ''));
+      if (accuracy !== null) {
+        const pill = el('span', 'rv-acc', `${accuracy.toLocaleString(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %`);
+        pill.title = t('g.accuracy');
+        node.append(pill);
+      }
     };
     const oppColor = game.color === 'white' ? 'black' : 'white';
-    fill(mine, t('g.you'), game.myRating, game.color);
-    fill(them, game.opponent, game.oppRating, oppColor);
+    fill(mine, t('g.you'), game.myRating, game.color, accuracies.me);
+    fill(them, game.opponent, game.oppRating, oppColor, accuracies.opp);
     const [top, bottom] = orientation === game.color ? [them, mine] : [mine, them];
     topPlayer.replaceChildren(top);
     bottomPlayer.replaceChildren(bottom);
