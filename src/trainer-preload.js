@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('trainerApi', {
   onImportProgress: (callback) => subscribe('trainer:import-progress', callback),
   getAnalysis: (id) => ipcRenderer.invoke('trainer:get-analysis', id),
   saveAnalysis: (id, summary, detail) => ipcRenderer.invoke('trainer:save-analysis', id, summary, detail),
+  addBotGame: (game) => ipcRenderer.invoke('trainer:add-bot-game', game),
   getPuzzles: () => ipcRenderer.invoke('trainer:get-puzzles'),
   mergePuzzles: (fresh) => ipcRenderer.invoke('trainer:merge-puzzles', fresh),
   updatePuzzle: (puzzle) => ipcRenderer.invoke('trainer:update-puzzle', puzzle),

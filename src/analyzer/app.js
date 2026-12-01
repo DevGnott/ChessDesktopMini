@@ -6,6 +6,7 @@ const api = window.trainerApi;
 const TABS = [
   { id: 'games', icon: '♟' },
   { id: 'training', icon: '♞' },
+  { id: 'play', icon: '⚔' },
   { id: 'progress', icon: '📈' },
   { id: 'openings', icon: '♗' },
   { id: 'settings', icon: '⚙' }

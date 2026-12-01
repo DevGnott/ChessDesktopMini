@@ -41,7 +41,7 @@ function see(val, attackers, defenders) {
   return Math.max(0, val - see(attackers[0], defenders, attackers.slice(1)));
 }
 
-function seeGain(chess, square) {
+export function seeGain(chess, square) {
   const piece = chess.get(square);
   if (!piece || piece.type === 'k') return 0;
   const vals = (color) =>
@@ -51,7 +51,7 @@ function seeGain(chess, square) {
 
 // Balance change (for `color`) at the first quiet point of the pv. Quiet = side to move not in
 // check and no capture in the next two plies (two, so quiet forks/pins that win material next move count).
-function pvMaterial(fen, pv, color) {
+export function pvMaterial(fen, pv, color) {
   const chess = new Chess(fen);
   const start = materialBalance(fen, color);
   const steps = [];
@@ -70,7 +70,7 @@ function pvMaterial(fen, pv, color) {
 }
 
 // Pieces of victimColor that the piece on `square` forks (king, more valuable, or undefended non-pawns).
-function forkTargets(chess, square, victimColor) {
+export function forkTargets(chess, square, victimColor) {
   const forker = chess.get(square);
   if (!forker || forker.type === 'k') return [];
   const out = [];

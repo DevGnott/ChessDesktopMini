@@ -209,6 +209,19 @@ function injectStyle() {
       font-size: 11px !important;
     }
 
+    #${TOOLBAR_ID} .chess-mini-update-row {
+      display: flex !important;
+      align-items: center !important;
+      justify-content: space-between !important;
+      gap: 10px !important;
+      margin-top: 8px !important;
+    }
+
+    #${TOOLBAR_ID} .${SETTINGS_CLASS} button:disabled {
+      opacity: 0.55 !important;
+      cursor: progress !important;
+    }
+
     #${TOOLBAR_ID} .chess-mini-settings-status[data-error="true"] {
       color: #f0a2a2 !important;
     }
@@ -478,8 +491,61 @@ function createSettingsPanel() {
   });
 
   footer.append(status, reset);
-  panel.appendChild(footer);
+  panel.append(footer, createUpdateRow());
   return panel;
+}
+
+// ---- updates (GitHub releases)
+const ipcError = (error) => String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+
+function createUpdateRow() {
+  const row = document.createElement('div');
+  row.className = 'chess-mini-update-row';
+  const status = document.createElement('span');
+  status.className = 'chess-mini-settings-status chess-mini-update-status';
+  status.textContent = 'Version …';
+  ipcRenderer.invoke('chess-mini:app-version').then((version) => { status.textContent = `Version ${version}`; });
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = 'Check for updates';
+  let update = null;
+  const setStatus = (text, error = false) => {
+    status.textContent = text;
+    status.dataset.error = String(error);
+  };
+
+  button.addEventListener('click', async (event) => {
+    if (!isRealUserEvent(event) || button.disabled) return;
+    button.disabled = true;
+    try {
+      if (!update?.newer) {
+        setStatus('Checking for updates …');
+        update = await ipcRenderer.invoke('chess-mini:check-update');
+        if (!update?.latest) setStatus(`Version ${update?.current ?? ''} · no release published yet`);
+        else if (!update.newer) setStatus(`Version ${update.current} is up to date`);
+        else {
+          setStatus(`Version ${update.latest} is available (you have ${update.current})`);
+          button.textContent = update.canInstall ? `Install ${update.latest}` : `Download ${update.latest}`;
+        }
+      } else {
+        setStatus(update.canInstall ? 'Downloading update …' : 'Opening the download page …');
+        const result = await ipcRenderer.invoke('chess-mini:install-update');
+        if (result === 'opened') setStatus('Download page opened in your browser');
+      }
+    } catch (error) {
+      setStatus(ipcError(error), true);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  ipcRenderer.on('chess-mini:update-progress', (_event, progress) => {
+    setStatus(progress >= 1 ? 'Restarting …' : `Downloading update … ${Math.round(progress * 100)}%`);
+  });
+
+  row.append(status, button);
+  return row;
 }
 
 function showToast(message) {

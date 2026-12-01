@@ -309,8 +309,40 @@ async function importGames(onProgress = () => {}) {
   return { added, total: games.length };
 }
 
+// A game played against the built-in bot, stored like an imported one so it can be analyzed.
+function addBotGame(candidate) {
+  const c = candidate && typeof candidate === 'object' ? candidate : {};
+  const id = String(c.id ?? '');
+  if (!/^bot-\d{1,16}$/.test(id) || typeof c.pgn !== 'string' || !c.pgn || c.pgn.length > 200000) {
+    throw fail('INVALID', 'Invalid bot game');
+  }
+  const opening = String(c.opening ?? '').slice(0, 120);
+  const meta = {
+    id,
+    url: '',
+    pgn: c.pgn,
+    timeClass: 'bot',
+    timeControl: '-',
+    endTime: Math.floor(Date.now() / 1000),
+    rated: false,
+    color: c.color === 'black' ? 'black' : 'white',
+    result: ['win', 'loss', 'draw'].includes(c.result) ? c.result : 'draw',
+    resultDetail: String(c.resultDetail ?? '').slice(0, 40),
+    myRating: null,
+    oppRating: pickInt(c.botElo, 100, 4000, null),
+    opponent: String(c.opponent ?? 'Bot').slice(0, 60),
+    opening,
+    openingFamily: opening ? openingFamily(opening) : '',
+    summary: null
+  };
+  const games = [meta, ...listGames().filter((g) => g.id !== id)].sort((a, b) => b.endTime - a.endTime);
+  writeJson(filePath('games.json'), games);
+  return meta;
+}
+
 module.exports = {
   init,
+  addBotGame,
   getSettings,
   saveSettings,
   listGames,

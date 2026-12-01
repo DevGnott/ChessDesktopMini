@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const trainerStore = require('./trainer-store');
+const updater = require('./updater');
 
 const START_URL = 'https://www.chess.com/play/online';
 const MIN_SIZE = 300;
@@ -42,6 +43,7 @@ let liveGameActive = false;
 let autoImportTimer = null;
 let saveBoundsTimer = null;
 let dragState = null;
+let availableUpdate = null; // result of the last update check
 
 function settingsPath() {
   return path.join(app.getPath('userData'), 'window-state.json');
@@ -399,6 +401,33 @@ function registerIpc() {
     if (dragState?.senderId === event.sender.id) dragState = null;
   });
 
+  const fromMainWindow = (event) => mainWindow && BrowserWindow.fromWebContents(event.sender) === mainWindow;
+  const userAgent = () => `ChessDesktopMini/${app.getVersion()} (+https://github.com/DevGnott/ChessDesktopMini)`;
+
+  ipcMain.handle('chess-mini:app-version', () => app.getVersion());
+
+  ipcMain.handle('chess-mini:check-update', async (event) => {
+    if (!fromMainWindow(event)) return null;
+    availableUpdate = await updater.checkForUpdate(app.getVersion(), userAgent());
+    const { current, latest, newer } = availableUpdate;
+    // Only the AppImage can replace itself; everything else opens the release page.
+    return { current, latest, newer, canInstall: Boolean(newer && availableUpdate.asset && process.env.APPIMAGE) };
+  });
+
+  ipcMain.handle('chess-mini:install-update', async (event) => {
+    if (!fromMainWindow(event) || !availableUpdate?.newer) return 'none';
+    if (liveGameActive) throw new Error('Finish your game first – the app restarts after the update.');
+    if (!process.env.APPIMAGE || !availableUpdate.asset) {
+      if (availableUpdate.pageUrl.startsWith('https://github.com/')) await shell.openExternal(availableUpdate.pageUrl);
+      return 'opened';
+    }
+    await updater.downloadAppImage(availableUpdate.asset, process.env.APPIMAGE, userAgent(),
+      (progress) => event.sender.send('chess-mini:update-progress', progress));
+    app.relaunch({ execPath: process.env.APPIMAGE });
+    app.exit(0);
+    return 'restarting';
+  });
+
   ipcMain.handle('chess-mini:get-shortcuts', (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     return win === mainWindow ? readShortcuts() : { ...DEFAULT_SHORTCUTS };
@@ -546,6 +575,7 @@ function registerTrainerIpc() {
   trainerHandle('trainer:get-analysis', (_event, id) => trainerStore.getAnalysis(id));
   trainerHandle('trainer:save-analysis', (_event, id, summary, detail) =>
     trainerStore.saveAnalysis(id, summary, detail));
+  trainerHandle('trainer:add-bot-game', (_event, game) => trainerStore.addBotGame(game));
   trainerHandle('trainer:get-puzzles', () => trainerStore.getPuzzles());
   trainerHandle('trainer:merge-puzzles', (_event, fresh) => trainerStore.mergePuzzles(fresh));
   trainerHandle('trainer:update-puzzle', (_event, puzzle) => trainerStore.updatePuzzle(puzzle));

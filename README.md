@@ -58,7 +58,7 @@ On the first launch, the full Chess.com play page is shown so you can sign in an
 - `•••`: move the window
 - `▦`: switch between board-only mode and the full Chess.com page
 - `⌖`: keep the window always on top
-- `⚙`: configure keyboard shortcuts
+- `⚙`: configure keyboard shortcuts and check for updates (the Linux AppImage updates itself from GitHub releases and restarts; other builds open the download page)
 - `＋`: return to the new-game page
 - Drag a window edge: resize the window
 - `Ctrl+Shift+M`: toggle board-only mode
@@ -80,6 +80,8 @@ Open it with `♞` in the toolbar or `Ctrl+Shift+T`. Enter your Chess.com userna
 - **Training** — puzzles built from your own mistakes. Wrong answers come back tomorrow, right ones after 3, 7, 14, 30 and 60 days.
 - **Progress** — rating chart with your goal and the pace you need, your biggest leaks by type, game phase and time trouble, and one concrete focus for the week.
 - **Openings** — results and typical first mistakes per opening, with problem openings flagged.
+- **Patterns** — forks, discovered attacks, double checks, back-rank mates and free pieces are spotted automatically in every analyzed game (including forks you missed), shown with arrows and a short explanation.
+- **Play the bot** — ten strength levels from ≈400 to full engine strength, and 17 openings the bot can play (Italian, Ruy Lopez, Sicilian, French, Caro-Kann, King's Indian …). Finished games can be analyzed with one click.
 
 **Fair play:** while a live game is in progress the Trainer locks itself and the engine stops. Only finished games are ever analyzed.
 

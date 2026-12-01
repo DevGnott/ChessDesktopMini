@@ -1,8 +1,9 @@
 import { Chess } from 'chess.js';
 import { addStrings, formatSan, getLanguage, t } from '../i18n.js';
 import { createBoard } from '../board.js';
-import { winPercent } from '../lib/chessmath.js';
-import { explainMistake, categoryLabel, severityLabel, severitySymbol } from '../explain.js';
+import { materialBalance, winPercent } from '../lib/chessmath.js';
+import { explainMistake, categoryLabel, severityLabel, severitySymbol, explainPattern, patternLabel } from '../explain.js';
+import { detectPatterns } from '../lib/patterns.js';
 import { analysisQueue } from '../analysis.js';
 
 addStrings({
@@ -30,6 +31,8 @@ addStrings({
     'g.detail.win': 'Winning chances: {a}% → {b}%', 'g.detail.tip': 'Habit',
     'g.showBest': 'Show best line', 'g.backToGame': 'Back to game (Esc)', 'g.line.title': 'Best line',
     'g.line.hint': 'Use ← and → to step through the line.',
+    'g.tab.moments': 'Mistakes', 'g.showTactic': 'Show the tactic', 'g.tactic.title': "Your opponent's tactic",
+    'g.line.material': 'Material for you: {n}', 'g.resize': 'Drag to resize the board (double-click resets)',
     'g.analyze.title': 'This game has not been analyzed yet',
     'g.analyze.text': 'Analyze it to see your mistakes, explanations and training puzzles. You can already browse the moves.',
     'g.analyze.button': 'Analyze this game', 'g.analyze.queued': 'Waiting in the analysis queue…',
@@ -60,6 +63,8 @@ addStrings({
     'g.detail.win': 'Gewinnchance: {a}% → {b}%', 'g.detail.tip': 'Gewohnheit',
     'g.showBest': 'Beste Variante zeigen', 'g.backToGame': 'Zurück zur Partie (Esc)', 'g.line.title': 'Beste Variante',
     'g.line.hint': 'Mit ← und → gehst du durch die Variante.',
+    'g.tab.moments': 'Fehler', 'g.showTactic': 'Taktik zeigen', 'g.tactic.title': 'Die Taktik des Gegners',
+    'g.line.material': 'Material für dich: {n}', 'g.resize': 'Ziehen, um das Brett zu vergrößern (Doppelklick setzt zurück)',
     'g.analyze.title': 'Diese Partie ist noch nicht analysiert',
     'g.analyze.text': 'Analysiere sie, um deine Fehler, Erklärungen und Trainingsaufgaben zu sehen. Die Züge kannst du schon jetzt durchgehen.',
     'g.analyze.button': 'Diese Partie analysieren', 'g.analyze.queued': 'Wartet in der Analyse-Warteschlange…',
@@ -71,6 +76,8 @@ addStrings({
 const SEVERITIES = ['blunder', 'mistake', 'inaccuracy'];
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 const MAX_LINE_PLIES = 8;
+// Mistakes where the opponent's reply is the point: "Show the tactic" plays that reply line.
+const REPLY_CATEGORIES = new Set(['hungPiece', 'ignoredThreat', 'allowedFork', 'lostMaterial', 'allowedMate']);
 const listState = { result: 'all', timeClass: 'all', query: '', scroll: 0 };
 
 function el(tag, className, text) {
@@ -89,6 +96,7 @@ function button(label, className, onClick, title) {
 }
 
 function formatTimeControl(tc) {
+  if (tc === '-') return t('settings.timeClasses.bot');
   const [main, inc] = String(tc).split('+');
   if (String(tc).includes('/')) return t('g.tc.day', { n: Math.round(Number(String(tc).split('/')[1]) / 86400) || 1 });
   const base = Number(main);
@@ -315,13 +323,13 @@ function parseMoves(pgn) {
 }
 
 // SAN + FEN for each ply of a pv, starting at fen. Stops at the first illegal move.
-function expandLine(fen, pv) {
+function expandLine(fen, pv, maxPlies = MAX_LINE_PLIES) {
   const chess = new Chess(fen);
   const steps = [{ fen, san: null, uci: null }];
-  for (const uci of pv.slice(0, MAX_LINE_PLIES)) {
+  for (const uci of pv.slice(0, maxPlies)) {
     try {
       const m = chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
-      steps.push({ fen: chess.fen(), san: m.san, uci });
+      steps.push({ fen: chess.fen(), san: m.san, uci, color: m.color });
     } catch {
       break;
     }
@@ -345,6 +353,10 @@ async function mountReview(container, ctx) {
   const moves = analyzed ? detail.plies : parseMoves(game.pgn);
   const me = game.color === 'black' ? 'b' : 'w';
   const mistakes = moves.filter((m) => m.mistake);
+  // Tactical patterns per ply, played and missed, for both sides.
+  const patterns = analyzed ? detectPatterns(moves) : moves.map(() => []);
+  const patternClass = (p) => `badge badge-pattern${p.color === me ? ' mine' : ''}${p.missed ? ' missed' : ''}`;
+  const patternPlies = moves.filter((m, i) => patterns[i].length);
 
   if (!moves.length) {
     const card = el('div', 'card', t('g.badPgn'));
@@ -361,7 +373,12 @@ async function mountReview(container, ctx) {
   const root = el('div', 'review');
   const left = el('div', 'rv-left');
   const right = el('div', 'rv-right');
-  root.append(left, right);
+  const split = el('div', 'rv-split');
+  split.setAttribute('role', 'separator');
+  split.setAttribute('aria-orientation', 'vertical');
+  split.tabIndex = 0;
+  split.title = t('g.resize');
+  root.append(left, split, right);
 
   const topPlayer = el('div', 'rv-player');
   const bottomPlayer = el('div', 'rv-player');
@@ -389,16 +406,14 @@ async function mountReview(container, ctx) {
 
   // ---- right panel
   const header = el('div', 'rv-header');
-  const topRow = el('div', 'row between');
-  topRow.style.flexWrap = 'nowrap';
-  topRow.append(button(`← ${t('g.back')}`, 'btn btn-small', () => ctx.navigate('games')),
-    button(`${t('g.open')} ↗`, 'btn btn-small', () => api.openGameUrl(game.url)));
   const title = el('h2', 'rv-title');
-  title.append(el('span', '', `${t('g.you')} – ${game.opponent}`), chip(game.result));
+  title.append(button('←', 'btn btn-icon btn-small', () => ctx.navigate('games'), t('g.back')),
+    el('span', 'rv-title-text', `${t('g.you')} – ${game.opponent}`), chip(game.result), el('span', 'spacer'));
+  if (game.url) title.append(button('↗', 'btn btn-icon btn-small', () => api.openGameUrl(game.url), t('g.open')));
   const sub = el('div', 'gl-muted', [
     formatDate(game.endTime), formatTimeControl(game.timeControl), game.opening || ''
   ].filter(Boolean).join(' · '));
-  header.append(topRow, title, sub);
+  header.append(title, sub);
   right.append(header);
 
   let graphHost = null;
@@ -410,6 +425,7 @@ async function mountReview(container, ctx) {
   const moveList = el('div', 'rv-moves');
   const moveButtons = new Map();
   let analyzeCardUpdate = null;
+  const panes = []; // bottom area: tabs when narrow, side-by-side columns when wide
 
   if (analyzed) {
     graphHost = el('div', 'rv-graph');
@@ -419,7 +435,7 @@ async function mountReview(container, ctx) {
 
     const moments = el('section', 'card');
     const mh = el('div', 'row between');
-    mh.append(el('h3', '', t('g.keyMoments')), (() => {
+    mh.append(el('h3', 'rv-pane-title', t('g.keyMoments')), (() => {
       const wrap = el('div', 'row');
       wrap.append(button('↑', 'btn btn-icon btn-small', () => jumpMistake(-1), t('g.prevMistake')),
         button(`${t('g.nextMistake')} ↓`, 'btn btn-small', () => jumpMistake(1)));
@@ -436,13 +452,14 @@ async function mountReview(container, ctx) {
       momentsList.append(b);
     }
     moments.append(momentsList);
-    right.append(moments);
+    panes.push({ id: 'moments', label: t('g.tab.moments'), count: mistakes.length, node: moments },
+      { id: 'patterns', label: t('pat.title'), count: patterns.reduce((n, list) => n + list.length, 0), node: buildPatternsCard() });
   } else {
     right.append(buildAnalyzeCard());
   }
 
   const movesCard = el('section', 'card');
-  movesCard.append(el('h3', '', t('g.moves')), moveList);
+  movesCard.append(el('h3', 'rv-pane-title', t('g.moves')), moveList);
   for (let i = 0; i < moves.length; i += 1) {
     const m = moves[i];
     if (m.color === 'w') moveList.append(el('span', 'mv-num', `${moveNumber(m)}`));
@@ -451,15 +468,130 @@ async function mountReview(container, ctx) {
     b.type = 'button';
     b.append(document.createTextNode(formatSan(m.san)));
     if (m.mistake) b.append(severityBadge(m.mistake.severity));
+    if (patterns[i].length) {
+      const mark = el('span', `pat-mark${patterns[i][0].color === me ? ' mine' : ''}`, '◆');
+      mark.title = patterns[i].map((p) => patternLabel(p)).join(', ');
+      b.append(mark);
+    }
     b.addEventListener('click', () => goTo(m.ply));
     moveButtons.set(m.ply, b);
     moveList.append(b);
   }
-  right.append(movesCard);
+  panes.push({ id: 'moves', label: t('g.moves'), node: movesCard });
+
+  const bottom = el('div', 'rv-bottom');
+  const tabbar = el('div', 'rv-tabbar');
+  tabbar.setAttribute('role', 'tablist');
+  const paneWrap = el('div', 'rv-panes');
+  let activePane = panes.some((p) => p.id === listState.pane) ? listState.pane : panes[0].id;
+  function syncPanes() {
+    for (const p of panes) {
+      const on = p.id === activePane;
+      p.tab.classList.toggle('active', on);
+      p.tab.setAttribute('aria-selected', String(on));
+      p.node.classList.toggle('active', on);
+    }
+  }
+  for (const pane of panes) {
+    pane.node.classList.add('rv-pane');
+    pane.tab = button(pane.count === undefined ? pane.label : `${pane.label} (${pane.count})`, 'rv-tab', () => {
+      activePane = pane.id;
+      listState.pane = pane.id;
+      syncPanes();
+    });
+    pane.tab.setAttribute('role', 'tab');
+    tabbar.append(pane.tab);
+    paneWrap.append(pane.node);
+  }
+  syncPanes();
+  bottom.append(tabbar, paneWrap);
+  right.append(bottom);
   container.append(root);
 
   // ---- board
   const board = createBoard(boardHost, { orientation });
+
+  // ---- board size: drag the divider (saved), double-click resets to the automatic size
+  const BOARD_KEY = 'trainer.boardSize';
+  function maxBoard() {
+    const overhead = left.offsetHeight - boardRow.offsetHeight;
+    return Math.max(260, Math.min(root.clientHeight - overhead, root.clientWidth - 26 - split.offsetWidth - 320));
+  }
+  function setBoard(px) {
+    const size = Math.round(Math.max(260, root.clientHeight ? Math.min(px, maxBoard()) : px));
+    root.style.setProperty('--bd', `${size}px`);
+  }
+  const savedSize = () => Number(localStorage.getItem(BOARD_KEY)) || 0;
+  if (savedSize()) setBoard(savedSize());
+  const sizeObserver = new ResizeObserver(() => { if (savedSize()) setBoard(savedSize()); });
+  sizeObserver.observe(root);
+  split.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    split.setPointerCapture(event.pointerId);
+    split.classList.add('dragging');
+    const startX = event.clientX;
+    const start = boardHost.offsetWidth;
+    const onMove = (e) => setBoard(start + e.clientX - startX);
+    const onUp = () => {
+      split.removeEventListener('pointermove', onMove);
+      split.removeEventListener('pointerup', onUp);
+      split.classList.remove('dragging');
+      localStorage.setItem(BOARD_KEY, String(boardHost.offsetWidth));
+    };
+    split.addEventListener('pointermove', onMove);
+    split.addEventListener('pointerup', onUp);
+  });
+  split.addEventListener('dblclick', () => {
+    localStorage.removeItem(BOARD_KEY);
+    root.style.removeProperty('--bd');
+  });
+  split.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    event.stopPropagation(); // don't step through the moves
+    setBoard(boardHost.offsetWidth + (event.key === 'ArrowRight' ? 24 : -24));
+    localStorage.setItem(BOARD_KEY, String(boardHost.offsetWidth));
+  });
+
+  function buildPatternsCard() {
+    const card = el('section', 'card');
+    card.append(el('h3', 'rv-pane-title', t('pat.title')));
+    if (!patternPlies.length) {
+      card.append(el('p', 'gl-muted', t('pat.none')));
+      return card;
+    }
+    const counts = new Map();
+    for (const list of patterns) {
+      for (const p of list) {
+        const label = patternLabel(p);
+        counts.set(label, (counts.get(label) || 0) + 1);
+      }
+    }
+    card.append(el('div', 'pat-summary', [...counts].map(([label, n]) => `${n}× ${label}`).join(' · ')));
+    const list = el('div', 'rv-moments');
+    for (const m of patternPlies) {
+      for (const p of patterns[m.ply - 1]) {
+        const b = el('button', 'moment');
+        b.type = 'button';
+        b.append(el('span', patternClass(p), patternLabel(p)),
+          el('b', '', moveLabel(m)), el('span', 'gl-muted', p.color === me ? t('pat.byYou') : t('pat.byOpp')));
+        b.addEventListener('click', () => goTo(m.ply));
+        list.append(b);
+      }
+    }
+    card.append(list);
+    return card;
+  }
+
+  function renderPatterns(m) {
+    for (const p of patterns[m.ply - 1]) {
+      const { title: label, text, tip } = explainPattern(p, me);
+      const box = el('div', 'pat-box');
+      box.append(el('span', patternClass(p), label), el('p', 'rv-text', text));
+      if (tip) box.append(el('p', 'gl-muted', tip));
+      detailCard.append(box);
+    }
+  }
 
   function buildAnalyzeCard() {
     const card = el('section', 'card analyze-card');
@@ -581,9 +713,14 @@ async function mountReview(container, ctx) {
     update();
   }
 
-  function showBestLine(m) {
-    const { steps, startsWhite, startNumber } = expandLine(m.fenBefore, m.mistake.solutionPv);
-    line = { ply: m.ply, steps, idx: 0, startsWhite, startNumber };
+  // The opponent's refutation is the engine's best line after the user's move (= next ply's bestPv).
+  const tacticPv = (m) => (REPLY_CATEGORIES.has(m.mistake?.category) ? moves[m.ply]?.bestPv ?? [] : []);
+
+  function showLine(m, kind) {
+    const { steps, startsWhite, startNumber } = kind === 'tactic'
+      ? expandLine(m.fenAfter, tacticPv(m), 10)
+      : expandLine(m.fenBefore, m.mistake.solutionPv);
+    line = { ply: m.ply, steps, idx: Math.min(1, steps.length - 1), startsWhite, startNumber, kind };
     update();
   }
 
@@ -611,7 +748,7 @@ async function mountReview(container, ctx) {
     detailCard.replaceChildren();
     if (line) {
       const m = moves[line.ply - 1];
-      detailCard.append(el('h3', '', `${t('g.line.title')} – ${moveLabel(m)}`));
+      detailCard.append(el('h3', '', `${t(line.kind === 'tactic' ? 'g.tactic.title' : 'g.line.title')} – ${moveLabel(m)}`));
       const seq = el('div', 'rv-line');
       let number = line.startNumber;
       let white = line.startsWhite;
@@ -625,7 +762,11 @@ async function mountReview(container, ctx) {
         if (!white) number += 1;
         white = !white;
       }
-      detailCard.append(seq, el('p', 'gl-muted', t('g.line.hint')),
+      // Material compared with the position before your move, so the whole swing is visible.
+      const swing = materialBalance(line.steps[line.idx].fen, me) - materialBalance(m.fenBefore, me);
+      const material = el('p', `rv-material ${swing < 0 ? 'neg' : swing > 0 ? 'pos' : ''}`,
+        t('g.line.material', { n: swing > 0 ? `+${swing}` : swing < 0 ? `−${-swing}` : '±0' }));
+      detailCard.append(seq, material, el('p', 'gl-muted', t('g.line.hint')),
         button(t('g.backToGame'), 'btn', leaveLine));
       return;
     }
@@ -641,13 +782,21 @@ async function mountReview(container, ctx) {
       const { title: cat, text, tip } = explainMistake(m.mistake, { color: m.color });
       headRow.append(severityBadge(m.mistake.severity), label, el('span', `badge badge-${m.mistake.severity}`, cat));
       detailCard.append(headRow, el('p', 'rv-text', text));
+      // Buttons right under the explanation, so they stay visible even when the card is short.
+      const actions = el('div', 'row rv-actions');
+      const tactic = tacticPv(m);
+      if (tactic.length) {
+        const first = expandLine(m.fenAfter, tactic, 1).steps[1]?.san;
+        actions.append(button(`${t('g.showTactic')}${first ? ` (${formatSan(first)})` : ''}`, 'btn btn-primary', () => showLine(m, 'tactic')));
+      }
+      if (m.mistake.solutionPv?.length) {
+        actions.append(button(`${t('g.showBest')} (${formatSan(m.best.san)})`, tactic.length ? 'btn' : 'btn btn-primary', () => showLine(m, 'best')));
+      }
+      if (actions.childElementCount) detailCard.append(actions);
       detailCard.append(el('p', 'gl-muted rv-win', t('g.detail.win', { a: Math.round(m.winBefore), b: Math.round(m.winAfter) })));
       const tipBox = el('div', 'tip-box');
       tipBox.append(el('b', '', `${t('g.detail.tip')}: `), document.createTextNode(tip));
       detailCard.append(tipBox);
-      if (m.mistake.solutionPv?.length) {
-        detailCard.append(button(`${t('g.showBest')} (${formatSan(m.best.san)})`, 'btn btn-primary', () => showBestLine(m)));
-      }
     } else if (m.color === me && analyzed) {
       const best = m.best?.uci === m.uci;
       headRow.append(label, el('span', 'badge badge-best', t(best ? 'g.detail.best' : 'g.detail.good')));
@@ -656,6 +805,7 @@ async function mountReview(container, ctx) {
       headRow.append(label, el('span', 'gl-muted', t('g.detail.opp')));
       detailCard.append(headRow);
     }
+    renderPatterns(m);
   }
 
   function update() {
@@ -668,12 +818,19 @@ async function mountReview(container, ctx) {
       board.markSquare(uci.slice(2, 4), 'last');
     }
     if (line) {
-      if (uci) board.showArrows([{ from: uci.slice(0, 2), to: uci.slice(2, 4), kind: 'best' }]);
+      const color = line.steps[line.idx].color;
+      if (uci) board.showArrows([{ from: uci.slice(0, 2), to: uci.slice(2, 4), kind: color && color !== me ? 'threat' : 'best' }]);
     } else if (cur && moves[cur - 1].mistake) {
       const m = moves[cur - 1];
       const arrows = [{ from: m.uci.slice(0, 2), to: m.uci.slice(2, 4), kind: 'played' }];
       if (m.best?.uci) arrows.push({ from: m.best.uci.slice(0, 2), to: m.best.uci.slice(2, 4), kind: 'best' });
       board.showArrows(arrows);
+    } else if (cur && patterns[cur - 1].length) {
+      const list = patterns[cur - 1];
+      // A missed pattern happened in the position before the move: show only the move that would have done it.
+      board.showArrows(list.flatMap((p) => (p.missed ? [p.bestArrow] : p.arrows)
+        .map((a) => ({ ...a, kind: p.color === me ? 'best' : 'threat' }))));
+      for (const p of list) if (!p.missed) for (const target of p.targets ?? []) board.markSquare(target.square, 'bad');
     }
 
     renderPlayers();
@@ -736,6 +893,7 @@ async function mountReview(container, ctx) {
       document.removeEventListener('keydown', onKey);
       unsubscribe?.();
       resizeObserver?.disconnect();
+      sizeObserver.disconnect();
       board.destroy();
     }
   };

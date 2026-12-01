@@ -92,16 +92,18 @@ export class Engine {
     const job = this.queue.shift();
     this.current = job;
     this.send(`setoption name MultiPV value ${job.multiPv}`);
+    for (const [name, value] of Object.entries(job.options)) this.send(`setoption name ${name} value ${value}`);
     this.send(`position fen ${job.fen}`);
-    this.send(`go depth ${job.depth}`);
+    this.send(job.movetime ? `go movetime ${job.movetime}` : `go depth ${job.depth}`);
   }
 
-  async analyze(fen, { depth = 13, multiPv = 1 } = {}) {
+  // options: extra UCI options sent before this search (e.g. strength limits); movetime overrides depth.
+  async analyze(fen, { depth = 13, multiPv = 1, movetime = 0, options = {} } = {}) {
     const generation = this.generation;
     await this.init();
     if (generation !== this.generation) throw stoppedError();
     return new Promise((resolve, reject) => {
-      this.queue.push({ fen, depth, multiPv, resolve, reject, cancelled: false });
+      this.queue.push({ fen, depth, multiPv, movetime, options, resolve, reject, cancelled: false });
       this.next();
     });
   }
